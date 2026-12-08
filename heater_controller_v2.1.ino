@@ -1,11 +1,12 @@
-// Heater Controller v1.6
-// Description: Icon-based climate display with bounded target temperature.
+// Heater Controller v2.1
+// Description: Settings menu for target temperature, hysteresis, and sensor offset.
 // Creator: GREAMS
 // License: MIT; see the repository LICENSE file.
 
 #include <Arduino.h>
 #include <Wire.h>
 #include <string.h>
+#include <EEPROM.h>
 #include <TroykaDHT.h>
 #include <LiquidCrystal_I2C.h>
 #include <EncButton.h>
@@ -23,25 +24,45 @@ DHT dht(DHT_PIN, DHT11);
 LiquidCrystal_I2C lcd(0x27, 16, 2);
 
 int temperature = 0;
+int rawTemperature = 0;
 int humidity = 0;
 int targetTemperature = 20;
 int settingTemperature = 20;
+int hysteresis = 1;
+int sensorOffset = 0;
 int temperatureSamples[3] = {0, 0, 0};
 byte nextTemperatureSample = 0;
 bool hasTemperatureReading = false;
 bool sensorError = false;
 bool settingMode = false;
+bool settingsMenuMode = false;
+bool settingEditMode = false;
 bool heating = false;
+bool longPressHandled = false;
+byte selectedSetting = 0;
+byte editSetting = 0;
+int editValue = 0;
 uint32_t lastSensorRead = 0;
 uint32_t lastInteraction = 0;
+uint32_t buttonPressStarted = 0;
+uint32_t lastMenuActivity = 0;
 
-enum DisplayMode { DISPLAY_NONE, DISPLAY_MAIN, DISPLAY_SETTING, DISPLAY_ERROR };
+enum DisplayMode {
+  DISPLAY_NONE,
+  DISPLAY_MAIN,
+  DISPLAY_SETTING,
+  DISPLAY_SETTINGS_MENU,
+  DISPLAY_SETTINGS_EDIT,
+  DISPLAY_ERROR
+};
 DisplayMode displayedMode = DISPLAY_NONE;
 int shownHumidity = -1;
 int shownTemperature = -1;
 int shownTargetTemperature = -1;
 int shownSettingTemperature = -1;
 int shownHeating = -1;
+int shownMenuSelection = -1;
+int shownEditValue = 32767;
 
 byte degreeChar[8] = {
   0b00110, 0b01001, 0b01001, 0b00110,
@@ -100,6 +121,7 @@ byte logoS[8] = {0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110, 
 
 void setup() {
   Serial.begin(115200);
+  loadSettings();
   configureEncoder();
   configureDisplay();
   dht.begin();
@@ -111,7 +133,9 @@ void setup() {
 
 void loop() {
   encoder.tick();
+  handleButtonHold();
   processEncoder();
+  handleMenuTimeout();
   readSensorWhenDue();
   updateHeater();
   updateDisplay();
@@ -166,15 +190,22 @@ void configureInterfaceGlyphs() {
 }
 
 void processEncoder() {
-  if (encoder.click() && !sensorError && !settingMode) {
+  if (encoder.click() && !sensorError && !settingMode && !settingsMenuMode) {
     settingMode = true;
     settingTemperature = targetTemperature;
     lastInteraction = millis();
     tone(BUZ, 2500, 100);
   }
 
-  // Читаем общий поворот: это надёжнее раздельных right()/left() событий.
-  if (settingMode && !sensorError && encoder.turn()) {
+  if (!encoder.turn()) return;
+
+  if (settingsMenuMode && !settingEditMode) {
+    selectedSetting = (selectedSetting + (encoder.dir() > 0 ? 1 : 2)) % 3;
+    lastMenuActivity = millis();
+  } else if (settingsMenuMode && settingEditMode) {
+    changeEditValue(encoder.dir());
+    lastMenuActivity = millis();
+  } else if (settingMode && !sensorError) {
     int step = encoder.pressing() ? 5 : 1;
     settingTemperature += encoder.dir() * step;
     if (settingTemperature < 5) settingTemperature = 5;
@@ -183,8 +214,81 @@ void processEncoder() {
   }
 }
 
+void handleButtonHold() {
+  if (encoder.press()) {
+    buttonPressStarted = millis();
+    longPressHandled = false;
+  }
+
+  if (longPressHandled || !encoder.pressing()) return;
+
+  uint32_t heldFor = millis() - buttonPressStarted;
+  if (settingsMenuMode && !settingEditMode && heldFor >= 1000) {
+    beginSettingEdit();
+    longPressHandled = true;
+  } else if (!settingsMenuMode && !settingMode && heldFor >= 3000) {
+    settingsMenuMode = true;
+    settingEditMode = false;
+    selectedSetting = 0;
+    lastMenuActivity = millis();
+    longPressHandled = true;
+    tone(BUZ, 2500, 150);
+  }
+}
+
+void beginSettingEdit() {
+  editSetting = selectedSetting;
+  if (editSetting == 0) editValue = targetTemperature;
+  else if (editSetting == 1) editValue = hysteresis;
+  else editValue = sensorOffset;
+  settingEditMode = true;
+  lastMenuActivity = millis();
+  tone(BUZ, 2500, 100);
+}
+
+void changeEditValue(int direction) {
+  editValue += direction;
+  if (editSetting == 0) editValue = constrain(editValue, 5, 35);
+  else if (editSetting == 1) editValue = constrain(editValue, 1, 5);
+  else editValue = constrain(editValue, -5, 5);
+}
+
+void handleMenuTimeout() {
+  if (!settingsMenuMode || millis() - lastMenuActivity < 3000) return;
+
+  if (settingEditMode) saveEditedSetting();
+  settingsMenuMode = false;
+  settingEditMode = false;
+}
+
+void saveEditedSetting() {
+  if (editSetting == 0) targetTemperature = editValue;
+  else if (editSetting == 1) hysteresis = editValue;
+  else {
+    sensorOffset = editValue;
+    temperature = rawTemperature + sensorOffset;
+  }
+  saveSettings();
+}
+
+void loadSettings() {
+  byte storedTarget = EEPROM.read(0);
+  byte storedHysteresis = EEPROM.read(1);
+  byte storedOffset = EEPROM.read(2);
+
+  if (storedTarget >= 5 && storedTarget <= 35) targetTemperature = storedTarget;
+  if (storedHysteresis >= 1 && storedHysteresis <= 5) hysteresis = storedHysteresis;
+  if (storedOffset <= 10) sensorOffset = (int)storedOffset - 5;
+}
+
+void saveSettings() {
+  EEPROM.update(0, (byte)targetTemperature);
+  EEPROM.update(1, (byte)hysteresis);
+  EEPROM.update(2, (byte)(sensorOffset + 5));
+}
+
 void readSensorWhenDue() {
-  if (settingMode || millis() - lastSensorRead < 2000) return;
+  if (settingMode || settingsMenuMode || millis() - lastSensorRead < 2000) return;
 
   lastSensorRead = millis();
   dht.read();
@@ -204,7 +308,8 @@ void readSensorWhenDue() {
       nextTemperatureSample = (nextTemperatureSample + 1) % 3;
     }
 
-    temperature = getMedianTemperature();
+    rawTemperature = getMedianTemperature();
+    temperature = rawTemperature + sensorOffset;
     humidity = dht.getHumidity();
     sensorError = false;
   } else {
@@ -215,8 +320,8 @@ void readSensorWhenDue() {
 void updateHeater() {
   if (sensorError || !hasTemperatureReading) {
     heating = false;
-  } else if (!heating && temperature < targetTemperature) {
-    // Включаем нагрев, когда температура хотя бы на 1 °C ниже уставки.
+  } else if (!heating && temperature <= targetTemperature - hysteresis) {
+    // Включаем нагрев ниже уставки с выбранным гистерезисом.
     heating = true;
   } else if (heating && temperature >= targetTemperature) {
     // Выключаем нагрев при достижении заданной температуры.
@@ -237,8 +342,10 @@ int getMedianTemperature() {
 }
 
 void updateDisplay() {
-  DisplayMode mode = settingMode ? DISPLAY_SETTING :
-                     sensorError ? DISPLAY_ERROR : DISPLAY_MAIN;
+  DisplayMode mode = settingsMenuMode
+                         ? (settingEditMode ? DISPLAY_SETTINGS_EDIT : DISPLAY_SETTINGS_MENU)
+                         : settingMode ? DISPLAY_SETTING
+                         : sensorError ? DISPLAY_ERROR : DISPLAY_MAIN;
   bool redraw = mode != displayedMode;
 
   if (redraw) {
@@ -249,11 +356,51 @@ void updateDisplay() {
     shownTargetTemperature = -1;
     shownSettingTemperature = -1;
     shownHeating = -1;
+    shownMenuSelection = -1;
+    shownEditValue = 32767;
   }
 
   if (mode == DISPLAY_SETTING) showSettingScreen(redraw);
+  else if (mode == DISPLAY_SETTINGS_MENU) showSettingsMenu(redraw);
+  else if (mode == DISPLAY_SETTINGS_EDIT) showSettingEditor(redraw);
   else if (mode == DISPLAY_ERROR) showSensorError(redraw);
   else showMainScreen(redraw);
+}
+
+void showSettingsMenu(bool redraw) {
+  if (redraw) {
+    lcd.setCursor(0, 0);
+    lcd.print("Settings:");
+  }
+
+  if (redraw || selectedSetting != shownMenuSelection) {
+    const char* labels[] = {"Target temp", "Hysteresis", "Sensor offset"};
+    lcd.setCursor(0, 1);
+    lcd.print("> ");
+    lcd.print(labels[selectedSetting]);
+    byte used = 2 + strlen(labels[selectedSetting]);
+    while (used++ < 16) lcd.print(' ');
+    shownMenuSelection = selectedSetting;
+  }
+}
+
+void showSettingEditor(bool redraw) {
+  if (redraw) {
+    const char* labels[] = {"Target temp:", "Hysteresis:", "Sensor offset:"};
+    lcd.setCursor(0, 0);
+    lcd.print(labels[editSetting]);
+  }
+
+  if (redraw || editValue != shownEditValue) {
+    lcd.setCursor(0, 1);
+    lcd.print("Value: ");
+    if (editSetting == 2 && editValue >= 0) lcd.print('+');
+    lcd.print(editValue);
+    lcd.write(byte(4));
+    lcd.print('C');
+    lcd.print("   ");
+    shownEditValue = editValue;
+  }
 }
 
 void showMainScreen(bool redraw) {
@@ -344,6 +491,7 @@ void saveTemperatureWhenIdle() {
   if (!settingMode || millis() - lastInteraction < 5000) return;
 
   targetTemperature = settingTemperature;
+  saveSettings();
   settingMode = false;
   tone(BUZ, 2500, 80);
 }
