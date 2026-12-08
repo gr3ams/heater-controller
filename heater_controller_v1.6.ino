@@ -1,5 +1,5 @@
-// Heater Controller v1.5
-// Description: Refactored climate controller with timed sensor polling and filtering.
+// Heater Controller v1.6
+// Description: Icon-based climate display with bounded target temperature.
 // Creator: GREAMS
 // License: MIT; see the repository LICENSE file.
 
@@ -44,20 +44,20 @@ int shownSettingTemperature = -1;
 int shownHeating = -1;
 
 byte degreeChar[8] = {
-  0b00111, 0b00101, 0b00111, 0b00000,
+  0b00110, 0b01001, 0b01001, 0b00110,
   0b00000, 0b00000, 0b00000, 0b00000
 };
 byte kissChar[8] = {
-  0b01110, 0b10001, 0b00001, 0b00010,
-  0b00010, 0b00001, 0b10001, 0b01110
+  B00100, B01010, B01110, B01010,
+  B01110, B10001, B11111, B01110
 };
 byte glassChar[8] = {
-  0b00001, 0b00010, 0b00100, 0b01000,
-  0b01000, 0b00100, 0b00010, 0b00001
+  0b00100, 0b00100, 0b01010, 0b01010,
+  0b01110, 0b11111, 0b11111, 0b01110
 };
 byte heartChar[8] = {
-  0b01010, 0b10101, 0b10001, 0b01010,
-  0b00100, 0b00000, 0b00000, 0b00000
+  B00100, B00100, B01110, B01110,
+  B11111, B11111, B11111, B01110
 };
 byte mrChar[8] = {
   0b00000, 0b00000, 0b11011, 0b10101,
@@ -75,6 +75,28 @@ byte colonChar[8] = {
   0b00000, 0b00000, 0b11000, 0b11000,
   0b00000, 0b11000, 0b11000, 0b00000
 };
+byte targetChar[8] = {
+  0b00100, 0b01110, 0b11111, 0b10101,
+  0b11111, 0b01110, 0b00100, 0b00000
+};
+byte heatChar[8] = {
+  B00000, B00000, B10101, B01010,
+  B00000, B10101, B01010, B00000
+};
+byte fanChar[8] = {
+  B00000, B11111, B11111, B11111,
+  B11111, B11111, B11111, B11111
+};
+byte dividerChar[8] = {
+  B00100, B00100, B00100, B00100,
+  B00100, B00100, B00100, B00100
+};
+byte logoG[8] = {0b01110, 0b10001, 0b10000, 0b10111, 0b10001, 0b10001, 0b01110, 0b00000};
+byte logoR[8] = {0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001, 0b00000};
+byte logoE[8] = {0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111, 0b00000};
+byte logoA[8] = {0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001, 0b00000};
+byte logoM[8] = {0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001, 0b00000};
+byte logoS[8] = {0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110, 0b00000};
 
 void setup() {
   Serial.begin(115200);
@@ -108,25 +130,39 @@ void configureEncoder() {
 void configureDisplay() {
   lcd.init();
   lcd.backlight();
-  lcd.createChar(0, degreeChar);
-  lcd.createChar(1, kissChar);
-  lcd.createChar(2, glassChar);
-  lcd.createChar(3, heartChar);
-  lcd.createChar(4, mrChar);
-  lcd.createChar(5, prChar);
-  lcd.createChar(6, rrChar);
-  lcd.createChar(7, colonChar);
 }
 
 void showStartupScreen() {
   lcd.clear();
+  lcd.createChar(0, logoG);
+  lcd.createChar(1, logoR);
+  lcd.createChar(2, logoE);
+  lcd.createChar(3, logoA);
+  lcd.createChar(4, logoM);
+  lcd.createChar(5, logoS);
   tone(BUZ, 2500, 400);
   lcd.setCursor(1, 0);
-  lcd.print("Made by Greams");
-  lcd.setCursor(12, 1);
-  lcd.print("2021");
-  delay(1500);
+  lcd.print('[');
+  for (byte i = 0; i < 6; i++) {
+    lcd.write(byte(i));
+    if (i < 5) lcd.print(' ');
+  }
+  lcd.print(']');
+  lcd.setCursor(0, 1);
+  lcd.print("+--------------+");
+  delay(1800);
   lcd.clear();
+  configureInterfaceGlyphs();
+}
+
+void configureInterfaceGlyphs() {
+  // CGRAM: 0 drop, 1 fan, 2 heating, 3 divider, 4 degree, 5 thermometer.
+  lcd.createChar(0, heartChar);
+  lcd.createChar(1, fanChar);
+  lcd.createChar(2, heatChar);
+  lcd.createChar(3, dividerChar);
+  lcd.createChar(4, degreeChar);
+  lcd.createChar(5, kissChar);
 }
 
 void processEncoder() {
@@ -141,6 +177,8 @@ void processEncoder() {
   if (settingMode && !sensorError && encoder.turn()) {
     int step = encoder.pressing() ? 5 : 1;
     settingTemperature += encoder.dir() * step;
+    if (settingTemperature < 5) settingTemperature = 5;
+    if (settingTemperature > 35) settingTemperature = 35;
     lastInteraction = millis();
   }
 }
@@ -221,26 +259,44 @@ void updateDisplay() {
 void showMainScreen(bool redraw) {
   if (redraw) {
     lcd.setCursor(0, 0);
-    lcd.write(byte(2));
-    lcd.write(byte(1));
-    lcd.setCursor(8, 0);
-    lcd.print('%');
-    lcd.setCursor(10, 0);
-    lcd.print("S:");
-    lcd.setCursor(14, 0);
     lcd.write(byte(0));
+    lcd.print(':');
+    lcd.setCursor(4, 0);
+    lcd.print('%');
+    lcd.setCursor(6, 0);
+    lcd.write(byte(3));
+    lcd.setCursor(7, 0);
+    lcd.print("SET");
+    lcd.setCursor(10, 0);
+    lcd.write(byte(5));
+    lcd.setCursor(11, 0);
+    lcd.print(':');
+    lcd.setCursor(14, 0);
+    lcd.write(byte(4));
     lcd.print('C');
     lcd.setCursor(0, 1);
-    lcd.print("Heat:");
+    lcd.write(byte(1));
+    lcd.setCursor(1, 1);
+    lcd.write(byte(2));
+    lcd.setCursor(2, 1);
+    lcd.print(':');
+    lcd.setCursor(3, 1);
+    lcd.print("OFF");
+    lcd.setCursor(6, 1);
+    lcd.write(byte(3));
+    lcd.setCursor(7, 1);
+    lcd.print("CUR");
     lcd.setCursor(10, 1);
-    lcd.print("N:");
+    lcd.write(byte(5));
+    lcd.setCursor(11, 1);
+    lcd.print(':');
     lcd.setCursor(14, 1);
-    lcd.write(byte(0));
+    lcd.write(byte(4));
     lcd.print('C');
   }
 
   if (redraw || humidity != shownHumidity) {
-    lcd.setCursor(6, 0);
+    lcd.setCursor(2, 0);
     printPadded(humidity, 2);
     shownHumidity = humidity;
   }
@@ -250,7 +306,7 @@ void showMainScreen(bool redraw) {
     shownTargetTemperature = targetTemperature;
   }
   if (redraw || heating != (shownHeating == 1)) {
-    lcd.setCursor(5, 1);
+    lcd.setCursor(3, 1);
     lcd.print(heating ? "ON " : "OFF");
     shownHeating = heating ? 1 : 0;
   }
@@ -265,13 +321,13 @@ void showSettingScreen(bool redraw) {
   if (redraw) {
     lcd.setCursor(0, 0);
     lcd.print("Set temperature:");
-    lcd.setCursor(14, 1);
-    lcd.write(byte(0));
+    lcd.setCursor(8, 1);
+    lcd.write(byte(4));
     lcd.print('C');
   }
   if (redraw || settingTemperature != shownSettingTemperature) {
     lcd.setCursor(6, 1);
-    printPadded(settingTemperature, 3);
+    printPadded(settingTemperature, 2);
     shownSettingTemperature = settingTemperature;
   }
 }
@@ -279,9 +335,9 @@ void showSettingScreen(bool redraw) {
 void showSensorError(bool redraw) {
   if (!redraw) return;
   lcd.setCursor(0, 0);
-  lcd.print("Sensor error    ");
+  lcd.print("SENSOR ERROR    ");
   lcd.setCursor(0, 1);
-  lcd.print("Check sensor!   ");
+  lcd.print("Check DHT11     ");
 }
 
 void saveTemperatureWhenIdle() {
