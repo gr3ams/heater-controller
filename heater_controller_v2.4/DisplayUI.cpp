@@ -17,9 +17,13 @@ static byte heatChar[8] = {
   B00000, B00000, B10101, B01010,
   B00000, B10101, B01010, B00000
 };
-static byte fanChar[8] = {
-  B11111, B11111, B11111, B11111,
-  B11111, B11111, B11111, B11111
+static byte fanFrameA[8] = {
+  B00000, B00000, B01000, B01011,
+  B00100, B11010, B00010, B00000
+};
+static byte fanFrameB[8] = {
+  B00000, B00000, B00010, B11010,
+  B00100, B01011, B01000, B00000
 };
 static byte dividerChar[8] = {
   B00100, B00100, B00100, B00100,
@@ -34,6 +38,34 @@ static byte oldGlassChar[8] = {
   B01000, B00100, B00010, B00001
 };
 
+static bool fanWasHeating = false;
+static byte activeFanFrame = 0;
+static uint32_t lastFanFrameAt = 0;
+
+static void updateFanAnimation() {
+  if (!heating) {
+    if (fanWasHeating) {
+      lcd.createChar(1, fanFrameA);
+      fanWasHeating = false;
+    }
+    return;
+  }
+
+  if (!fanWasHeating) {
+    fanWasHeating = true;
+    activeFanFrame = 0;
+    lastFanFrameAt = millis();
+    lcd.createChar(1, fanFrameA);
+    return;
+  }
+
+  if (millis() - lastFanFrameAt >= 400) {
+    activeFanFrame ^= 1;
+    lastFanFrameAt = millis();
+    lcd.createChar(1, activeFanFrame ? fanFrameB : fanFrameA);
+  }
+}
+
 void configureDisplay() {
   lcd.init();
   lcd.backlight();
@@ -41,19 +73,33 @@ void configureDisplay() {
 
 void showStartupScreen() {
   lcd.clear();
-  tone(BUZ, 2500, 400);
   lcd.setCursor(3, 0);
   lcd.print("+[GREAMS]+");
   lcd.setCursor(0, 1);
-  lcd.print("+-----v2.3-----+");
-  delay(1800);
+  lcd.print("+-----v2.4-----+");
+
+  tone(BUZ, 400);
+  delay(150);
+  noTone(BUZ);
+  delay(90);
+
+  tone(BUZ, 400);
+  delay(150);
+  noTone(BUZ);
+  delay(40);
+
+  tone(BUZ, 600);
+  delay(255);
+  noTone(BUZ);
+  delay(2000);
+
   lcd.clear();
   configureInterfaceGlyphs();
 }
 
 void configureInterfaceGlyphs() {
   lcd.createChar(0, heartChar);
-  lcd.createChar(1, fanChar);
+  lcd.createChar(1, fanFrameA);
   lcd.createChar(2, heatChar);
   lcd.createChar(3, dividerChar);
   lcd.createChar(4, degreeChar);
@@ -63,6 +109,8 @@ void configureInterfaceGlyphs() {
 }
 
 void updateDisplay() {
+  updateFanAnimation();
+
   DisplayMode mode = settingsMenuMode
                          ? (settingEditMode ? DISPLAY_SETTINGS_EDIT : DISPLAY_SETTINGS_MENU)
                          : settingMode ? DISPLAY_SETTING

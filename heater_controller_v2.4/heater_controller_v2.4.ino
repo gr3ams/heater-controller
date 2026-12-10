@@ -1,5 +1,5 @@
-// Heater Controller v2.3
-// Description: Modular climate controller with settings and sound feedback.
+// Heater Controller v2.4
+// Description: Modular climate controller with animated fan and startup melody.
 // Creator: GREAMS
 // License: MIT; see the repository LICENSE file.
 
